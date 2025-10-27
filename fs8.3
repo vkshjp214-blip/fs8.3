@@ -1,0 +1,208 @@
+// This is a Node.js server file.
+// To run it, you would typically use `node server.js` in your terminal
+// after installing the required packages: `npm install express jsonwebtoken`
+
+const express = require('express');
+const jwt = require('jsonwebtoken');
+
+const app = express();
+const port = 3001; // Port for the backend server
+
+// --- Configuration ---
+
+// This middleware is needed to parse JSON bodies from POST requests
+app.use(express.json());
+
+// A secret key for signing and verifying JWTs.
+// In a real app, this MUST be stored securely in environment variables.
+const JWT_SECRET = 'your-super-secret-key-that-is-very-long-and-secure';
+
+// Hardcoded users with roles for simplicity, as per the task description
+const sampleUsers = [
+  {
+    id: 1,
+    username: 'adminUser',
+    password: 'adminPassword', // In a real app, passwords MUST be hashed
+    role: 'Admin'
+  },
+  {
+    id: 2,
+    username: 'modUser',
+    password: 'modPassword',
+    role: 'Moderator'
+  },
+  {
+    id: 3,
+    username: 'basicUser',
+    password: 'userPassword',
+    role: 'User'
+  }
+];
+
+// --- Authentication Middleware (JWT Verification) ---
+
+/**
+ * Middleware function to verify JWT.
+ * It checks for a token in the 'Authorization' header.
+ * This middleware AUTHENTICATES (who are you?).
+ */
+const verifyToken = (req, res, next) => {
+  // 1. Get the Authorization header
+  const authHeader = req.headers['authorization'];
+
+  // 2. Check if the header exists
+  const token = authHeader && authHeader.split(' ')[1]; // Format: "Bearer <token>"
+
+  if (token == null) {
+    // If no token is provided, send 401 Unauthorized
+    return res.status(401).json({ message: 'Error: No token provided.' });
+  }
+
+  // 3. Verify the token
+  jwt.verify(token, JWT_SECRET, (err, user) => {
+    if (err) {
+      // If the token is invalid or expired, send 403 Forbidden
+      console.log('Token verification failed:', err.message);
+      return res.status(403).json({ message: 'Error: Token is invalid or expired.' });
+    }
+
+    // 4. If verification is successful, attach the user payload to the request
+    // The 'user' here is the payload we put in the token (id, username, role)
+    req.user = user;
+    
+    // 5. Continue to the next middleware or the route handler
+    next();
+  });
+};
+
+// --- Authorization Middleware (Role Checking) ---
+
+/**
+ * Middleware function to check user roles.
+ * This is a factory function: it returns a middleware handler.
+ * This middleware AUTHORIZES (what are you allowed to do?).
+ * @param {string[]} requiredRoles - An array of roles that are allowed access.
+ */
+const checkRole = (requiredRoles) => {
+  return (req, res, next) => {
+    // This middleware must run *after* verifyToken, so req.user will exist.
+    if (!req.user || !req.user.role) {
+      return res.status(403).json({ message: 'Error: User role not found.' });
+    }
+
+    // Check if the user's role is in the list of required roles
+    if (!requiredRoles.includes(req.user.role)) {
+      return res.status(403).json({ 
+        message: 'Error: Access Denied. You do not have sufficient permissions.' 
+      });
+    }
+
+    // User has the required role, proceed to the route handler
+    next();
+  };
+};
+
+// --- API Routes ---
+
+/**
+ * Public Route: /login
+ * Authenticates a user and issues a JWT containing their role.
+ */
+app.post('/login', (req, res) => {
+  // Get username and password from the request body
+  const { username, password } = req.body;
+
+  // Find the user in our sample database
+  const user = sampleUsers.find(u => u.username === username && u.password === password);
+
+  if (user) {
+    // Create the payload for the JWT
+    // ** CRITICAL: Include the user's role in the payload **
+    const userPayload = {
+      id: user.id,
+      username: user.username,
+      role: user.role // This is the key for RBAC
+    };
+
+    // Sign the JWT
+    const token = jwt.sign(userPayload, JWT_SECRET, { expiresIn: '1h' });
+
+    // Send the token back to the client
+    res.json({
+      message: 'Login successful!',
+      token: token
+    });
+
+  } else {
+    // Invalid credentials
+    res.status(401).json({ message: 'Error: Invalid username or password.' });
+  }
+});
+
+/**
+ * Protected Route: /api/profile
+ * Can be accessed by *any* authenticated user (User, Moderator, Admin).
+ * We apply verifyToken, then checkRole.
+ */
+app.get('/api/profile', [verifyToken, checkRole(['User', 'Moderator', 'Admin'])], (req, res) => {
+  res.json({
+    message: `Success! Welcome to your profile, ${req.user.username}!`,
+    user: req.user
+  });
+});
+
+/**
+ * Protected Route: /api/moderator
+ * Can be accessed by Moderators and Admins.
+ */
+app.get('/api/moderator', [verifyToken, checkRole(['Moderator', 'Admin'])], (req, res) => {
+  res.json({
+    message: `Success! Welcome to the Moderator panel, ${req.user.username}.`,
+    data: 'Here you can manage user posts and comments.'
+  });
+});
+
+/**
+ * Protected Route: /api/admin
+ * Can be accessed by Admins *only*.
+ */
+app.get('/api/admin', [verifyToken, checkRole(['Admin'])], (req, res) => {
+  res.json({
+    message: `Success! Welcome to the Admin Dashboard, ${req.user.username}.`,
+    data: 'Here you can manage all users, roles, and site settings.'
+  });
+});
+
+/**
+ * Public Route: /
+ * A simple route to test if the server is running.
+ */
+app.get('/', (req, res) => {
+  res.send('RBAC Authentication Server is running. Try POST /login or GET protected routes.');
+});
+
+// --- Start the Server ---
+app.listen(port, () => {
+  console.log(`Server running on http://localhost:${port}`);
+  console.log('\n--- How to Test ---');
+  
+  console.log('\n1. Login as different users (POST /login):');
+  console.log('   - Admin:   { "username": "adminUser", "password": "adminPassword" }');
+  console.log('   - Mod:     { "username": "modUser", "password": "modPassword" }');
+  console.log('   - User:    { "username": "basicUser", "password": "userPassword" }');
+  console.log('   -> Get the "token" for each user.');
+
+  console.log('\n2. Test /api/profile (User, Mod, Admin):');
+  console.log('   -> Use any token. All 3 should get a 200 OK.');
+  
+  console.log('\n3. Test /api/moderator (Mod, Admin only):');
+  console.log('   -> Use "User" token:   Should get 403 Forbidden.');
+  console.log('   -> Use "Mod" token:    Should get 200 OK.');
+  console.log('   -> Use "Admin" token:  Should get 200 OK.');
+
+  console.log('\n4. Test /api/admin (Admin only):');
+  console.log('   -> Use "User" token:   Should get 403 Forbidden.');
+  console.log('   -> Use "Mod" token:    Should get 403 Forbidden.');
+  console.log('   -> Use "Admin" token:  Should get 200 OK.');
+});
+
